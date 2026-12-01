@@ -38,9 +38,23 @@
     ahorro: guardado('doof_radio_ahorro') === '1',
     relojCambio: 0,
     relojEstado: 0,
+    relojOffline: 0,
+    conectadoPC: false,
+    modoOffline: false,
+    offlineLocal: null,
+    offlineRemoto: null,
+    offlineBlobUrl: '',
+    offlineCapIdx: -1,
+    offlineDescargando: false,
+    offlineProgreso: '',
+    offlineUltimoGuardado: 0,
+    offlineTerminado: false,
   };
   const audio = new Audio();
   audio.preload = 'none';
+  const DB = window.DoofOfflineDB || null;
+  const OFFLINE_REVISAR_MS = 10 * 60 * 1000;
+  const OFFLINE_FIN_RATIO = 0.95;
 
   const $ = (id) => document.getElementById(id);
   const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -118,8 +132,10 @@
   // ---------------------------------------------------------------- estado
   async function cargar() {
     clearTimeout(S.relojEstado);
+    if (S.modoOffline) return;
     try {
       const d = await api('/estado');
+      S.conectadoPC = true;
       const antes = S.datos;
       S.datos = d;
       avisoRed('');
@@ -136,7 +152,9 @@
         if (ES_REMOTO && !(await salud(S.base))) await encontrarPC();
       }
     }
-    S.relojEstado = setTimeout(cargar, document.hidden ? REFRESCO_OCULTO_MS : REFRESCO_VISIBLE_MS);
+    if (!S.modoOffline) {
+      S.relojEstado = setTimeout(cargar, document.hidden ? REFRESCO_OCULTO_MS : REFRESCO_VISIBLE_MS);
+    }
   }
 
   function avisoRed(texto) {
@@ -177,21 +195,38 @@
     S.reconexion = setTimeout(() => { S.reconexion = 0; if (S.quiereSonar) conectar(); }, espera);
   }
 
-  function play() { S.quiereSonar = true; S.reintentos = 0; cancelarReconexion(); conectar(); }
+  function play() {
+    if (S.modoOffline) {
+      S.quiereSonar = true;
+      audio.play().catch((e) => {
+        if (e && e.name === 'NotAllowedError') S.quiereSonar = false;
+        pintarPlay();
+      });
+      pintarPlay();
+      return;
+    }
+    S.quiereSonar = true; S.reintentos = 0; cancelarReconexion(); conectar();
+  }
 
   // Una emisión pausada un rato ya no tiene conexión del otro lado: reanudar es volver a conectar, al vivo.
+  // En modo offline se pausa el Blob local sin soltarlo para reanudar en el segundo exacto.
   function pausa() {
     S.quiereSonar = false;
     S.intento += 1;
     cancelarReconexion();
     audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
+    if (S.modoOffline) {
+      guardarPosicionOffline(true);
+    } else {
+      audio.removeAttribute('src');
+      audio.load();
+    }
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     pintarPlay();
   }
 
   async function saltar() {
+    if (S.modoOffline) { saltarCapituloOffline(1); return; }
     const b = $('b-saltar');
     b.disabled = true;
     try {
@@ -203,19 +238,23 @@
     finally { b.disabled = false; }
   }
 
-  audio.addEventListener('error', () => { if (S.quiereSonar && !S.cargando) reconectar(); });
-  audio.addEventListener('ended', () => { if (S.quiereSonar) reconectar(); });
+  audio.addEventListener('error', () => { if (!S.modoOffline && S.quiereSonar && !S.cargando) reconectar(); });
+  audio.addEventListener('ended', () => {
+    if (S.modoOffline) { completarYBorrarOffline(); return; }
+    if (S.quiereSonar) reconectar();
+  });
   audio.addEventListener('playing', () => {
     S.reintentos = 0; S.ultimoAvance = Date.now();
     avisoRed('');
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     pintarPlay();
   });
+  audio.addEventListener('timeupdate', () => { if (S.modoOffline) actualizarOfflineEnTiempo(); });
 
   // El vigilante: sonando sin avanzar, o conectando demasiado, es un stream muerto que no avisó.
   setInterval(() => {
     const ahora = Date.now();
-    if (!S.quiereSonar || S.reconexion) { S.ultimoAvance = ahora; return; }
+    if (S.modoOffline || !S.quiereSonar || S.reconexion) { S.ultimoAvance = ahora; return; }
     if (S.cargando) {
       if (ahora - S.conectandoDesde > CONECTANDO_MAX_MS) { S.intento += 1; S.cargando = false; reconectar(true); }
       return;
@@ -224,9 +263,13 @@
     if (audio.currentTime !== S.ultimoTiempo) { S.ultimoTiempo = audio.currentTime; S.ultimoAvance = ahora; return; }
     if (ahora - S.ultimoAvance > SILENCIO_MAX_MS) { S.ultimoAvance = ahora; reconectar(true); }
   }, 3000);
-  window.addEventListener('online', () => { if (S.quiereSonar) reconectar(true); });
+  window.addEventListener('online', () => {
+    if (S.modoOffline) return;
+    if (S.quiereSonar) reconectar(true);
+    revisarOffline();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible' || S.modoOffline) return;
     cargar();
     if (S.quiereSonar && !S.cargando && !audio.paused && audio.readyState < 3) reconectar(true);
   });
@@ -273,6 +316,7 @@
     accion('pause', pausa);
     accion('stop', pausa);
     accion('nexttrack', saltar);
+    accion('previoustrack', () => { if (S.modoOffline) saltarCapituloOffline(-1); });
   }
 
   // ---------------------------------------------------------------- pintar
@@ -283,7 +327,10 @@
     b.setAttribute('aria-label', S.quiereSonar ? 'Pausar' : 'Escuchar');
     b.classList.toggle('cargando', S.quiereSonar && S.cargando);
     $('radio').classList.toggle('sonando', sonando);
-    $('al-aire').hidden = !sonando;
+    const alAire = $('al-aire');
+    alAire.classList.toggle('offline', S.modoOffline);
+    alAire.innerHTML = S.modoOffline ? '<b></b> OFFLINE' : '<b></b> AL AIRE';
+    alAire.hidden = S.modoOffline ? false : !sonando;
   }
 
   function pintar() {
@@ -320,6 +367,7 @@
   }
 
   function moverBarra() {
+    if (S.modoOffline) { moverBarraOffline(); return; }
     const d = S.datos;
     const caja = $('progreso');
     const sin = !d || !d.fin_estimado || !d.duracion || d.bumper;
@@ -330,6 +378,333 @@
     $('progreso-texto').textContent = queda > 0 ? `${minSeg(d.duracion - queda)} / ${minSeg(d.duracion)}` : 'terminando…';
   }
   setInterval(() => { if (!document.hidden) moverBarra(); }, 1000);
+
+  // ---------------------------------------------------------------- offline (De regreso sin datos ni batería)
+  function esWifi() {
+    const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (!c) return true;
+    if (c.saveData) return false;
+    if (c.type) return c.type === 'wifi' || c.type === 'ethernet';
+    return true;
+  }
+
+  function blobADataUrl(blob) {
+    return new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onloadend = () => resolve(typeof fr.result === 'string' ? fr.result : '');
+      fr.onerror = () => resolve('');
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function descargarPortadas(capitulos) {
+    const portadas = {};
+    const vistos = new Set();
+    for (const cap of capitulos || []) {
+      if (!cap.cancion_id || !cap.portada || vistos.has(cap.cancion_id)) continue;
+      vistos.add(cap.cancion_id);
+      try {
+        const r = await fetch(S.base + cap.portada, { cache: 'force-cache', signal: AbortSignal.timeout(15000) });
+        if (r.ok) {
+          const dataUrl = await blobADataUrl(await r.blob());
+          if (dataUrl) portadas[cap.cancion_id] = dataUrl;
+        }
+      } catch (e) { /* portada opcional */ }
+    }
+    return portadas;
+  }
+
+  async function descargarOffline(meta) {
+    if (!DB || S.offlineDescargando || !meta || !meta.audio) return;
+    S.offlineDescargando = true;
+    S.offlineProgreso = 'Descargando De regreso…';
+    pintarBarraOffline();
+    try {
+      const r = await fetch(S.base + meta.audio, {
+        headers: { 'X-Doof-Token': S.token },
+        cache: 'no-store',
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const total = Number(r.headers.get('Content-Length')) || Number(meta.bytes) || 0;
+      let blob;
+      if (r.body && r.body.getReader) {
+        const reader = r.body.getReader();
+        const trozos = [];
+        let bajado = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          trozos.push(value);
+          bajado += value.byteLength;
+          if (total > 0) {
+            const pct = Math.min(99, Math.round((bajado / total) * 100));
+            S.offlineProgreso = `Descargando De regreso… ${pct}%`;
+            pintarBarraOffline();
+          }
+        }
+        blob = new Blob(trozos, { type: 'audio/ogg' });
+      } else {
+        blob = await r.blob();
+      }
+      S.offlineProgreso = 'Guardando portadas…';
+      pintarBarraOffline();
+      const portadas = await descargarPortadas(meta.capitulos);
+      S.offlineLocal = await DB.guardarPrograma(meta, blob, portadas);
+      S.offlineProgreso = '';
+    } catch (e) {
+      S.offlineProgreso = '';
+      avisoRed('No pude descargar De regreso: ' + e.message);
+    } finally {
+      S.offlineDescargando = false;
+      pintarBarraOffline();
+    }
+  }
+
+  async function revisarOffline() {
+    clearTimeout(S.relojOffline);
+    if (!DB || S.modoOffline || !S.conectadoPC) return;
+    try {
+      const d = await api('/offline/regreso', {}, 12000);
+      S.offlineRemoto = d && d.disponible ? d : null;
+      if (S.offlineRemoto && (!S.offlineLocal || S.offlineLocal.id !== S.offlineRemoto.id)) {
+        if (esWifi() && !S.offlineDescargando) {
+          descargarOffline(S.offlineRemoto);
+        }
+      }
+    } catch (e) { /* sin red o servidor ocupado */ }
+    pintarBarraOffline();
+    if (!S.modoOffline) S.relojOffline = setTimeout(revisarOffline, OFFLINE_REVISAR_MS);
+  }
+
+  function pintarBarraOffline() {
+    const barra = $('offline-barra');
+    const texto = $('offline-texto');
+    const btn = $('offline-accion');
+    if (!barra) return;
+    barra.classList.toggle('activo', S.modoOffline);
+    if (S.modoOffline && S.offlineLocal) {
+      barra.hidden = false;
+      texto.textContent = `📥 ${S.offlineLocal.nombre || 'De regreso'} · sin datos`;
+      btn.textContent = 'Volver al vivo';
+      btn.disabled = false;
+      return;
+    }
+    if (S.offlineDescargando) {
+      barra.hidden = false;
+      texto.textContent = S.offlineProgreso || 'Descargando De regreso…';
+      btn.textContent = '…';
+      btn.disabled = true;
+      return;
+    }
+    if (S.offlineLocal) {
+      barra.hidden = false;
+      const mins = Math.max(1, Math.round((S.offlineLocal.duracion || 0) / 60));
+      texto.textContent = `✓ ${S.offlineLocal.nombre || 'De regreso'} (${mins} min)`;
+      btn.textContent = 'Escuchar offline';
+      btn.disabled = false;
+      return;
+    }
+    if (S.offlineRemoto) {
+      barra.hidden = false;
+      const mb = ((S.offlineRemoto.bytes || 0) / (1024 * 1024)).toFixed(1);
+      texto.textContent = `📥 ${S.offlineRemoto.nombre || 'De regreso'} (${mb} MB)`;
+      btn.textContent = 'Descargar';
+      btn.disabled = false;
+      return;
+    }
+    barra.hidden = true;
+  }
+
+  function capituloEn(prog, t) {
+    const caps = (prog && prog.capitulos) || [];
+    if (!caps.length) return -1;
+    for (let i = 0; i < caps.length; i++) {
+      if (t >= caps[i].inicio && t < caps[i].fin) return i;
+    }
+    return t < caps[0].inicio ? 0 : caps.length - 1;
+  }
+
+  function ponerPortadaDirecta(url) {
+    const finalUrl = url || ICONO;
+    if (S.portada === finalUrl) return;
+    S.portada = finalUrl;
+    $('portada').src = finalUrl;
+  }
+
+  function moverBarraOffline() {
+    const prog = S.offlineLocal;
+    const caja = $('progreso');
+    if (!prog || !prog.capitulos || !prog.capitulos.length) { caja.classList.add('oculto'); return; }
+    const idx = S.offlineCapIdx >= 0 ? S.offlineCapIdx : capituloEn(prog, audio.currentTime || 0);
+    const cap = prog.capitulos[idx];
+    if (!cap) { caja.classList.add('oculto'); return; }
+    const dur = Math.max(1, cap.fin - cap.inicio);
+    const t = Math.max(0, Math.min(dur, (audio.currentTime || 0) - cap.inicio));
+    caja.classList.remove('oculto');
+    $('progreso-barra').style.transform = `scaleX(${Math.min(1, Math.max(0, t / dur))})`;
+    $('progreso-texto').textContent = `${minSeg(t)} / ${minSeg(dur)}`;
+  }
+
+  function pintarOffline(forzarMedia) {
+    const prog = S.offlineLocal;
+    if (!prog) return;
+    const t = audio.currentTime || prog.posicion || 0;
+    const idx = capituloEn(prog, t);
+    const cap = prog.capitulos[idx];
+    if (!cap) return;
+    const cambio = idx !== S.offlineCapIdx || forzarMedia;
+    S.offlineCapIdx = idx;
+    $('voz').classList.toggle('oculto', !(cap.voz_fin && t < cap.voz_fin));
+    if (cambio) {
+      $('titulo').textContent = cap.titulo || prog.nombre || 'De regreso';
+      $('artista').innerHTML = esc(cap.artista || prog.artista || '') + ` · <em>🎙 ${esc(prog.nombre || 'De regreso')}</em>`;
+      const sig = prog.capitulos[idx + 1];
+      $('sigue').innerHTML = sig
+        ? `Sigue: <b>${esc(sig.titulo)}</b> · ${esc(sig.artista)}`
+        : 'Última pista del programa (se borra al terminar)';
+      const arte = (prog.portadas && prog.portadas[cap.cancion_id]) || ICONO;
+      ponerPortadaDirecta(arte);
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: cap.titulo || prog.nombre || 'De regreso',
+            artist: cap.artista ? `${cap.artista} · RadioDoof` : 'RadioDoof',
+            album: '🎙 ' + (prog.nombre || 'De regreso') + ' (Offline)',
+            artwork: [{ src: arte, sizes: '512x512', type: arte === ICONO ? 'image/png' : 'image/jpeg' }],
+          });
+        } catch (e) { /* sin MediaMetadata */ }
+      }
+    }
+    moverBarraOffline();
+  }
+
+  function guardarPosicionOffline(forzar) {
+    if (!DB || !S.offlineLocal) return;
+    const ahora = Date.now();
+    if (!forzar && ahora - S.offlineUltimoGuardado < 5000) return;
+    S.offlineUltimoGuardado = ahora;
+    const pos = Number(audio.currentTime) || 0;
+    S.offlineLocal.posicion = pos;
+    DB.actualizarPosicion(S.offlineLocal.id, pos, S.offlineTerminado).catch(() => {});
+  }
+
+  function actualizarOfflineEnTiempo() {
+    const prog = S.offlineLocal;
+    if (!prog) return;
+    const dur = Number(audio.duration) || Number(prog.duracion) || 0;
+    if (dur > 0 && audio.currentTime / dur >= OFFLINE_FIN_RATIO) {
+      S.offlineTerminado = true;
+    }
+    pintarOffline(false);
+    guardarPosicionOffline(false);
+  }
+
+  function saltarCapituloOffline(delta) {
+    const prog = S.offlineLocal;
+    if (!prog || !prog.capitulos || !prog.capitulos.length) return;
+    const idx = capituloEn(prog, audio.currentTime || 0);
+    if (delta < 0) {
+      const cap = prog.capitulos[idx];
+      if (cap && audio.currentTime - cap.inicio > 4) {
+        audio.currentTime = cap.inicio;
+      } else {
+        audio.currentTime = prog.capitulos[Math.max(0, idx - 1)].inicio;
+      }
+    } else {
+      const sig = prog.capitulos[idx + 1];
+      if (!sig) { completarYBorrarOffline(); return; }
+      audio.currentTime = sig.inicio;
+    }
+    pintarOffline(true);
+    guardarPosicionOffline(true);
+  }
+
+  async function completarYBorrarOffline() {
+    const prog = S.offlineLocal;
+    S.quiereSonar = false;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    if (S.offlineBlobUrl) { URL.revokeObjectURL(S.offlineBlobUrl); S.offlineBlobUrl = ''; }
+    S.modoOffline = false;
+    S.offlineLocal = null;
+    S.offlineTerminado = false;
+    S.offlineCapIdx = -1;
+    if (prog && DB) {
+      await DB.borrarPrograma(prog.id).catch(() => {});
+      if (S.conectadoPC && navigator.onLine) {
+        api(`/offline/regreso/${encodeURIComponent(prog.id)}/escuchado`, { method: 'POST', body: '{}' }).catch(() => {});
+      }
+    }
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    $('b-vivo').setAttribute('aria-label', 'Volver a conectar al vivo');
+    $('b-vivo').setAttribute('title', 'Volver al vivo');
+    $('cabina').hidden = false;
+    pintarPlay();
+    pintarBarraOffline();
+    avisoRed('✓ De regreso terminado y borrado del caché');
+    if (S.conectadoPC && navigator.onLine) { cargar(); revisarOffline(); }
+  }
+
+  function entrarOffline(prog, autoPlay = false) {
+    if (!prog || !prog.audio) return;
+    clearTimeout(S.relojEstado);
+    clearTimeout(S.relojCambio);
+    clearTimeout(S.relojOffline);
+    cancelarReconexion();
+    S.intento += 1;
+    S.cargando = false;
+    S.quiereSonar = false;
+    audio.pause();
+    if (S.offlineBlobUrl) URL.revokeObjectURL(S.offlineBlobUrl);
+    S.offlineBlobUrl = URL.createObjectURL(prog.audio);
+    S.modoOffline = true;
+    S.offlineLocal = prog;
+    S.offlineCapIdx = -1;
+    S.offlineTerminado = false;
+    audio.src = S.offlineBlobUrl;
+    const posInicial = Number(prog.posicion) || 0;
+    const aplicarPos = () => {
+      if (posInicial > 1 && posInicial < (audio.duration || prog.duracion || posInicial + 10) - 2) {
+        audio.currentTime = posInicial;
+      }
+      pintarOffline(true);
+    };
+    if (audio.readyState >= 1) aplicarPos();
+    else audio.addEventListener('loadedmetadata', aplicarPos, { once: true });
+    $('b-vivo').setAttribute('aria-label', 'Canción anterior');
+    $('b-vivo').setAttribute('title', 'Anterior');
+    $('cabina').hidden = !navigator.onLine;
+    avisoRed('');
+    pintarOffline(true);
+    pintarBarraOffline();
+    pintarPlay();
+    if (autoPlay) play();
+  }
+
+  async function salirOffline() {
+    if (!S.modoOffline) return;
+    if (S.offlineTerminado) { await completarYBorrarOffline(); return; }
+    guardarPosicionOffline(true);
+    S.quiereSonar = false;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    if (S.offlineBlobUrl) { URL.revokeObjectURL(S.offlineBlobUrl); S.offlineBlobUrl = ''; }
+    S.modoOffline = false;
+    S.offlineCapIdx = -1;
+    $('b-vivo').setAttribute('aria-label', 'Volver a conectar al vivo');
+    $('b-vivo').setAttribute('title', 'Volver al vivo');
+    $('cabina').hidden = false;
+    pintarPlay();
+    pintarBarraOffline();
+    if (S.conectadoPC) {
+      cargar();
+      revisarOffline();
+    } else {
+      conectarServidor();
+    }
+  }
 
   // ---------------------------------------------------------------- la cabina
   // Flota encima de la cabina (no la empuja). Una respuesta buena se va sola; un error se queda hasta cerrarlo.
@@ -370,13 +745,18 @@
   });
 
   $('b-play').addEventListener('click', () => (S.quiereSonar ? pausa() : play()));
-  $('b-vivo').addEventListener('click', play);
+  $('b-vivo').addEventListener('click', () => (S.modoOffline ? saltarCapituloOffline(-1) : play()));
   $('b-saltar').addEventListener('click', saltar);
+  $('offline-accion').addEventListener('click', () => {
+    if (S.modoOffline) salirOffline();
+    else if (S.offlineLocal) entrarOffline(S.offlineLocal, true);
+    else if (S.offlineRemoto) descargarOffline(S.offlineRemoto);
+  });
   $('ahorro').checked = S.ahorro;
   $('ahorro').addEventListener('change', (e) => {
     S.ahorro = e.target.checked;
     guardar('doof_radio_ahorro', S.ahorro ? '1' : '0');
-    if (S.quiereSonar) { S.reintentos = 0; conectar(); }
+    if (S.quiereSonar && !S.modoOffline) { S.reintentos = 0; conectar(); }
   });
 
   // ---------------------------------------------------------------- arranque
@@ -395,21 +775,44 @@
     iniciar();
   });
 
-  async function iniciar() {
-    if (!S.token) { entrar(); return; }
-    $('entrar').hidden = true;
-    $('radio').hidden = false;
-    $('cabina').hidden = false;
-    pintarPlay();
+  async function conectarServidor() {
     avisoRed('Buscando la PC…');
     let espera = 5;
     while (!(await encontrarPC())) {
-      if (!$('entrar').hidden) return;
+      if (!$('entrar').hidden || S.modoOffline) return;
       avisoRed('La PC no responde (¿apagada?). Reintento en ' + espera + ' s…');
       await new Promise((r) => setTimeout(r, espera * 1000));
       espera = Math.min(espera * 2, 120);         // GitHub da 60 lecturas por hora sin autenticar
     }
+    if (S.modoOffline) return;
+    S.conectadoPC = true;
     cargar();
+    revisarOffline();
+  }
+
+  async function iniciar() {
+    if (DB) {
+      try { S.offlineLocal = await DB.obtenerUltimoRegreso(); } catch (e) { S.offlineLocal = null; }
+    }
+    if (!S.token && !S.offlineLocal) { entrar(); return; }
+    $('entrar').hidden = true;
+    $('radio').hidden = false;
+    $('cabina').hidden = false;
+    pintarPlay();
+    pintarBarraOffline();
+
+    // Si hay un De regreso guardado en el teléfono y no hay conexión (o el servidor no responde), entra directo offline.
+    if (S.offlineLocal && (!navigator.onLine || !(await encontrarPC()))) {
+      entrarOffline(S.offlineLocal, false);
+      return;
+    }
+    if (S.offlineLocal) {
+      S.conectadoPC = true;
+      cargar();
+      revisarOffline();
+      return;
+    }
+    conectarServidor();
   }
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

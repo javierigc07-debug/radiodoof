@@ -44,6 +44,8 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 .marca span { color: var(--verde); }
 .al-aire { font-size: 12px; font-weight: 800; letter-spacing: .1em; color: var(--rojo); display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid rgba(255, 77, 106, .5); border-radius: 99px; }
 .al-aire b { width: 8px; height: 8px; border-radius: 50%; background: var(--rojo); animation: latido 1.4s infinite; }
+.al-aire.offline { color: var(--verde); border-color: rgba(92, 255, 157, .5); }
+.al-aire.offline b { background: var(--verde); animation: none; }
 @keyframes latido { 50% { opacity: .35; } }
 
 /* lo de en medio ocupa lo que sobra; si la pantalla es muy baja, se encoge el disco antes que nada */
@@ -112,6 +114,14 @@ main { flex: 1; min-height: 0; width: 100%; max-width: 480px; margin: 0 auto; pa
 .interruptor input:focus-visible + span { outline: 2px solid var(--cian); outline-offset: 2px; }
 .saldo { color: var(--tenue); font-size: 12px; text-align: right; }
 .saldo.bajo { color: var(--rojo); }
+.offline-barra { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 12px;
+  border-radius: 12px; border: 1px solid rgba(92, 255, 157, .35); background: rgba(92, 255, 157, .09); font-size: 13px; }
+.offline-barra.activo { border-color: rgba(79, 227, 255, .45); background: rgba(79, 227, 255, .10); }
+.offline-barra span { color: var(--tinta); min-width: 0; }
+.offline-btn { flex: none; padding: 5px 12px; border-radius: 99px; border: 0; font-size: 12px; font-weight: 700; cursor: pointer;
+  background: var(--verde); color: var(--fondo); }
+.offline-barra.activo .offline-btn { background: rgba(255, 255, 255, .14); color: var(--tinta); }
+.offline-btn:disabled { opacity: .5; cursor: default; }
 .estado-red { flex: none; height: 18px; margin: 4px 0 0; text-align: center; font-size: 13px; color: #ffd36b; }
 
 /* la cabina: el último bloque de la pantalla, quieta. La respuesta de Doof flota encima, no la empuja. */

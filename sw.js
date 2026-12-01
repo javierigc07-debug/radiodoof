@@ -1,7 +1,7 @@
 /* Guarda solo la interfaz, para que abra al instante y sin red. El audio y /api nunca pasan por la caché. */
-const VERSION = '9e8f347f45';
+const VERSION = 'fa1dafa68b';
 const CACHE = 'djdoof-' + VERSION;
-const ARCHIVOS = ['./', 'index.html', 'radiodoof.css?v=' + VERSION, 'radiodoof.js?v=' + VERSION, 'manifest.webmanifest',
+const ARCHIVOS = ['./', 'index.html', 'radiodoof.css?v=' + VERSION, 'offline_db.js?v=' + VERSION, 'radiodoof.js?v=' + VERSION, 'manifest.webmanifest',
   'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/favicon.png'];
 
 self.addEventListener('install', (e) => {
