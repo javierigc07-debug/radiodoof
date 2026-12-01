@@ -9,6 +9,7 @@
   const DB_VERSION = 1;
   const STORE = 'programas';
   const MAX_EDAD_MS = 48 * 3600 * 1000;
+  const MAX_PROGRAMAS = 5;
 
   let dbPromesa = null;
 
@@ -72,11 +73,11 @@
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    await limpiarViejos(registro.id);
+    await limpiarViejos();
     return registro;
   }
 
-  async function obtenerUltimoRegreso() {
+  async function obtenerProgramas() {
     const todos = await listar();
     const ahora = Date.now();
     const vigentes = [];
@@ -88,6 +89,11 @@
       }
     }
     vigentes.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
+    return vigentes;
+  }
+
+  async function obtenerUltimoRegreso() {
+    const vigentes = await obtenerProgramas();
     return vigentes[0] || null;
   }
 
@@ -119,19 +125,26 @@
     });
   }
 
-  async function limpiarViejos(conservarId) {
+  async function limpiarViejos() {
     const todos = await listar();
     const ahora = Date.now();
+    const vigentes = [];
     for (const p of todos) {
-      if (p.id === conservarId) continue;
-      if (p.escuchado || conservarId || (p.guardadoEn && ahora - p.guardadoEn > MAX_EDAD_MS)) {
+      if (p.escuchado || (p.guardadoEn && ahora - p.guardadoEn > MAX_EDAD_MS)) {
         await borrarPrograma(p.id);
+      } else {
+        vigentes.push(p);
       }
+    }
+    vigentes.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
+    for (const sobra of vigentes.slice(MAX_PROGRAMAS)) {
+      await borrarPrograma(sobra.id);
     }
   }
 
   window.DoofOfflineDB = {
     guardarPrograma,
+    obtenerProgramas,
     obtenerUltimoRegreso,
     actualizarPosicion,
     borrarPrograma,

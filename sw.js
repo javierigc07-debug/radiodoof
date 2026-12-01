@@ -1,5 +1,5 @@
 /* Guarda solo la interfaz, para que abra al instante y sin red. El audio y /api nunca pasan por la caché. */
-const VERSION = 'fa1dafa68b';
+const VERSION = 'dd937b778c';
 const CACHE = 'djdoof-' + VERSION;
 const ARCHIVOS = ['./', 'index.html', 'radiodoof.css?v=' + VERSION, 'offline_db.js?v=' + VERSION, 'radiodoof.js?v=' + VERSION, 'manifest.webmanifest',
   'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/favicon.png'];

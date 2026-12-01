@@ -42,7 +42,9 @@
     conectadoPC: false,
     modoOffline: false,
     offlineLocal: null,
+    offlineLocales: [],
     offlineRemoto: null,
+    offlineRemotos: [],
     offlineBlobUrl: '',
     offlineCapIdx: -1,
     offlineDescargando: false,
@@ -414,10 +416,21 @@
     return portadas;
   }
 
+  function etiquetaCortaOffline(p) {
+    const n = (p && p.nombre) || 'De regreso';
+    return n.replace(/^De regreso:\s*/i, '') || n;
+  }
+
+  function pendientesRemotos() {
+    const localesIds = new Set((S.offlineLocales || []).map((p) => p.id));
+    return (S.offlineRemotos || []).filter((r) => r && r.id && !localesIds.has(r.id));
+  }
+
   async function descargarOffline(meta) {
     if (!DB || S.offlineDescargando || !meta || !meta.audio) return;
     S.offlineDescargando = true;
-    S.offlineProgreso = 'Descargando De regreso…';
+    const corto = etiquetaCortaOffline(meta);
+    S.offlineProgreso = `Descargando ${corto}…`;
     pintarBarraOffline();
     try {
       const r = await fetch(S.base + meta.audio, {
@@ -438,7 +451,7 @@
           bajado += value.byteLength;
           if (total > 0) {
             const pct = Math.min(99, Math.round((bajado / total) * 100));
-            S.offlineProgreso = `Descargando De regreso… ${pct}%`;
+            S.offlineProgreso = `Descargando ${corto}… ${pct}%`;
             pintarBarraOffline();
           }
         }
@@ -449,7 +462,10 @@
       S.offlineProgreso = 'Guardando portadas…';
       pintarBarraOffline();
       const portadas = await descargarPortadas(meta.capitulos);
-      S.offlineLocal = await DB.guardarPrograma(meta, blob, portadas);
+      const guardadoProg = await DB.guardarPrograma(meta, blob, portadas);
+      S.offlineLocales = await DB.obtenerProgramas();
+      if (!S.modoOffline) S.offlineLocal = guardadoProg;
+      S.offlineRemoto = pendientesRemotos()[0] || null;
       S.offlineProgreso = '';
     } catch (e) {
       S.offlineProgreso = '';
@@ -457,6 +473,10 @@
     } finally {
       S.offlineDescargando = false;
       pintarBarraOffline();
+      const sig = pendientesRemotos()[0];
+      if (sig && esWifi() && !S.modoOffline && S.conectadoPC) {
+        descargarOffline(sig);
+      }
     }
   }
 
@@ -465,18 +485,45 @@
     if (!DB || S.modoOffline || !S.conectadoPC) return;
     try {
       const d = await api('/offline/regreso', {}, 12000);
-      S.offlineRemoto = d && d.disponible ? d : null;
-      if (S.offlineRemoto && (!S.offlineLocal || S.offlineLocal.id !== S.offlineRemoto.id)) {
-        if (esWifi() && !S.offlineDescargando) {
-          descargarOffline(S.offlineRemoto);
-        }
+      if (d && Array.isArray(d.paquetes)) S.offlineRemotos = d.paquetes;
+      else if (d && d.disponible) S.offlineRemotos = [d];
+      else S.offlineRemotos = [];
+      const faltantes = pendientesRemotos();
+      S.offlineRemoto = faltantes[0] || null;
+      if (S.offlineRemoto && esWifi() && !S.offlineDescargando) {
+        descargarOffline(S.offlineRemoto);
       }
     } catch (e) { /* sin red o servidor ocupado */ }
     pintarBarraOffline();
     if (!S.modoOffline) S.relojOffline = setTimeout(revisarOffline, OFFLINE_REVISAR_MS);
   }
 
+  function pintarListaOffline() {
+    const lista = $('offline-lista');
+    if (!lista) return;
+    const locales = S.offlineLocales || [];
+    const faltantes = S.modoOffline ? [] : pendientesRemotos();
+    const total = locales.length + faltantes.length;
+    if (total < 2) {
+      lista.hidden = true;
+      lista.innerHTML = '';
+      return;
+    }
+    const selId = S.offlineLocal ? S.offlineLocal.id : '';
+    const chips = [];
+    for (const p of locales) {
+      const sel = p.id === selId ? ' seleccionado' : '';
+      chips.push(`<button type="button" class="offline-chip${sel}" data-offline-local="${esc(p.id)}">✓ ${esc(etiquetaCortaOffline(p))}</button>`);
+    }
+    for (const r of faltantes) {
+      chips.push(`<button type="button" class="offline-chip remoto" data-offline-remoto="${esc(r.id)}">📥 ${esc(etiquetaCortaOffline(r))}</button>`);
+    }
+    lista.innerHTML = chips.join('');
+    lista.hidden = false;
+  }
+
   function pintarBarraOffline() {
+    pintarListaOffline();
     const barra = $('offline-barra');
     const texto = $('offline-texto');
     const btn = $('offline-accion');
@@ -632,6 +679,8 @@
     S.offlineCapIdx = -1;
     if (prog && DB) {
       await DB.borrarPrograma(prog.id).catch(() => {});
+      S.offlineLocales = await DB.obtenerProgramas().catch(() => []);
+      S.offlineLocal = S.offlineLocales[0] || null;
       if (S.conectadoPC && navigator.onLine) {
         api(`/offline/regreso/${encodeURIComponent(prog.id)}/escuchado`, { method: 'POST', body: '{}' }).catch(() => {});
       }
@@ -752,6 +801,27 @@
     else if (S.offlineLocal) entrarOffline(S.offlineLocal, true);
     else if (S.offlineRemoto) descargarOffline(S.offlineRemoto);
   });
+  $('offline-lista').addEventListener('click', (e) => {
+    const bLocal = e.target.closest('[data-offline-local]');
+    if (bLocal) {
+      const prog = (S.offlineLocales || []).find((p) => p.id === bLocal.dataset.offlineLocal);
+      if (!prog) return;
+      if (S.modoOffline) {
+        if (S.offlineLocal && S.offlineLocal.id === prog.id) return;
+        guardarPosicionOffline(true);
+        entrarOffline(prog, S.quiereSonar);
+      } else {
+        S.offlineLocal = prog;
+        pintarBarraOffline();
+      }
+      return;
+    }
+    const bRem = e.target.closest('[data-offline-remoto]');
+    if (bRem && !S.offlineDescargando) {
+      const meta = (S.offlineRemotos || []).find((r) => r.id === bRem.dataset.offlineRemoto);
+      if (meta) descargarOffline(meta);
+    }
+  });
   $('ahorro').checked = S.ahorro;
   $('ahorro').addEventListener('change', (e) => {
     S.ahorro = e.target.checked;
@@ -792,7 +862,10 @@
 
   async function iniciar() {
     if (DB) {
-      try { S.offlineLocal = await DB.obtenerUltimoRegreso(); } catch (e) { S.offlineLocal = null; }
+      try {
+        S.offlineLocales = await DB.obtenerProgramas();
+        S.offlineLocal = S.offlineLocales[0] || null;
+      } catch (e) { S.offlineLocales = []; S.offlineLocal = null; }
     }
     if (!S.token && !S.offlineLocal) { entrar(); return; }
     $('entrar').hidden = true;

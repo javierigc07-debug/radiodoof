@@ -114,6 +114,13 @@ main { flex: 1; min-height: 0; width: 100%; max-width: 480px; margin: 0 auto; pa
 .interruptor input:focus-visible + span { outline: 2px solid var(--cian); outline-offset: 2px; }
 .saldo { color: var(--tenue); font-size: 12px; text-align: right; }
 .saldo.bajo { color: var(--rojo); }
+.offline-lista { flex: none; display: flex; gap: 6px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.offline-lista::-webkit-scrollbar { display: none; }
+.offline-chip { flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--borde);
+  background: rgba(255, 255, 255, .05); color: var(--tinta); cursor: pointer; }
+.offline-chip.seleccionado { border-color: rgba(92, 255, 157, .6); background: rgba(92, 255, 157, .16); font-weight: 700; }
+.offline-chip.remoto { border-style: dashed; color: var(--tenue); }
 .offline-barra { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 12px;
   border-radius: 12px; border: 1px solid rgba(92, 255, 157, .35); background: rgba(92, 255, 157, .09); font-size: 13px; }
 .offline-barra.activo { border-color: rgba(79, 227, 255, .45); background: rgba(79, 227, 255, .10); }
