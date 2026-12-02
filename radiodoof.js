@@ -421,9 +421,54 @@
     return n.replace(/^De regreso:\s*/i, '') || n;
   }
 
+  const CLAVE_ESCUCHADOS_PEND = 'djdoof_offline_escuchados';
+
+  function leerEscuchadosPendientes() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(CLAVE_ESCUCHADOS_PEND) || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x) : [];
+    } catch (e) { return []; }
+  }
+
+  function guardarEscuchadosPendientes(ids) {
+    try {
+      const unicos = Array.from(new Set(ids)).slice(-20);
+      if (unicos.length) localStorage.setItem(CLAVE_ESCUCHADOS_PEND, JSON.stringify(unicos));
+      else localStorage.removeItem(CLAVE_ESCUCHADOS_PEND);
+    } catch (e) { /* storage opcional */ }
+  }
+
+  function encolarEscuchadoOffline(id) {
+    if (!id) return;
+    const pend = leerEscuchadosPendientes();
+    if (!pend.includes(id)) guardarEscuchadosPendientes([...pend, id]);
+  }
+
+  async function sincronizarEscuchadosOffline() {
+    if (!S.conectadoPC || !navigator.onLine) return;
+    const pend = leerEscuchadosPendientes();
+    if (!pend.length) return;
+    const restantes = [];
+    for (const id of pend) {
+      try {
+        const r = await fetch(S.base + `/api/offline/regreso/${encodeURIComponent(id)}/escuchado`, {
+          method: 'POST',
+          headers: { 'X-Doof-Token': S.token, 'Content-Type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok && r.status !== 404) restantes.push(id);
+      } catch (e) {
+        restantes.push(id);
+      }
+    }
+    guardarEscuchadosPendientes(restantes);
+  }
+
   function pendientesRemotos() {
     const localesIds = new Set((S.offlineLocales || []).map((p) => p.id));
-    return (S.offlineRemotos || []).filter((r) => r && r.id && !localesIds.has(r.id));
+    const escuchadosIds = new Set(leerEscuchadosPendientes());
+    return (S.offlineRemotos || []).filter((r) => r && r.id && !localesIds.has(r.id) && !escuchadosIds.has(r.id));
   }
 
   async function descargarOffline(meta) {
@@ -484,6 +529,7 @@
     clearTimeout(S.relojOffline);
     if (!DB || S.modoOffline || !S.conectadoPC) return;
     try {
+      await sincronizarEscuchadosOffline();
       const d = await api('/offline/regreso', {}, 12000);
       if (d && Array.isArray(d.paquetes)) S.offlineRemotos = d.paquetes;
       else if (d && d.disponible) S.offlineRemotos = [d];
@@ -679,11 +725,10 @@
     S.offlineCapIdx = -1;
     if (prog && DB) {
       await DB.borrarPrograma(prog.id).catch(() => {});
+      encolarEscuchadoOffline(prog.id);
       S.offlineLocales = await DB.obtenerProgramas().catch(() => []);
       S.offlineLocal = S.offlineLocales[0] || null;
-      if (S.conectadoPC && navigator.onLine) {
-        api(`/offline/regreso/${encodeURIComponent(prog.id)}/escuchado`, { method: 'POST', body: '{}' }).catch(() => {});
-      }
+      sincronizarEscuchadosOffline().catch(() => {});
     }
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     $('b-vivo').setAttribute('aria-label', 'Volver a conectar al vivo');
